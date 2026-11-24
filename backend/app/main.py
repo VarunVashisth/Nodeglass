@@ -1,9 +1,10 @@
+import asyncio
 import logging
 import secrets
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -16,7 +17,7 @@ from .db.models import Entity, Repository, SourceFile
 from .schemas import Graph, OpenProject, Project
 from .services.extractor import stable
 from .services.graph_builder import build_graph
-from .services.scanner import MAX_FILE_BYTES, scan
+from .services.scanner import MAX_FILE_BYTES, ScanCancelled, scan
 
 
 def create_app(database_path: Path, token: str, origin="http://127.0.0.1:5173"):
@@ -26,11 +27,24 @@ def create_app(database_path: Path, token: str, origin="http://127.0.0.1:5173"):
     executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="analysis")
     jobs = {}
     lock = Lock()
+    graph_lock = Lock()
+    cancellation = Event()
+    closing = False
 
     @asynccontextmanager
     async def lifespan(_):
-        yield
-        executor.shutdown(wait=True, cancel_futures=True)
+        nonlocal closing
+        try:
+            yield
+        finally:
+            with lock:
+                closing = True
+                cancellation.set()
+            await asyncio.to_thread(executor.shutdown, wait=True, cancel_futures=True)
+            for job in jobs.values():
+                if job["status"] == "running":
+                    job.update(status="cancelled", phase="cancelled")
+            sessions.kw["bind"].dispose()
 
     app = FastAPI(
         title="Nodeglass",
@@ -87,21 +101,26 @@ def create_app(database_path: Path, token: str, origin="http://127.0.0.1:5173"):
                 session.add(item)
             return Project(id=item.id, path=item.path, name=item.name)
 
-    def run_scan(project_id):
+    def run_scan(project_id, progress):
         try:
             with sessions() as session:
-                scan(session, repository(session, project_id), jobs[project_id])
+                scan(session, repository(session, project_id), progress, cancellation.is_set)
+        except ScanCancelled:
+            progress.update(status="cancelled", phase="cancelled")
         except Exception as exc:
             logging.getLogger(__name__).exception("Repository scan failed")
-            jobs[project_id].update(status="error", message=str(exc))
+            progress.update(status="error", message=str(exc))
 
     @app.post("/api/projects/{project_id}/scan", status_code=202)
     def start_scan(project_id: str):
         with sessions() as session:
             repository(session, project_id)
         with lock:
+            if closing:
+                raise HTTPException(503, "Application is shutting down")
             if any(j["status"] == "running" for j in jobs.values()):
                 raise HTTPException(409, "An analysis is already running")
+            cancellation.clear()
             jobs[project_id] = {
                 "status": "running",
                 "scan_id": secrets.token_hex(12),
@@ -110,8 +129,22 @@ def create_app(database_path: Path, token: str, origin="http://127.0.0.1:5173"):
                 "skipped": 0,
                 "errors": 0,
             }
-            executor.submit(run_scan, project_id)
-        return dict(jobs[project_id])
+            try:
+                executor.submit(run_scan, project_id, jobs[project_id])
+            except RuntimeError:
+                jobs[project_id].update(status="error", message="Worker unavailable")
+                raise HTTPException(503, "Worker unavailable")
+            return dict(jobs[project_id])
+
+    @app.post("/api/projects/{project_id}/cancel", status_code=202)
+    def cancel_scan(project_id: str):
+        with sessions() as session:
+            repository(session, project_id)
+        with lock:
+            job = jobs.get(project_id)
+            if job and job["status"] == "running":
+                cancellation.set()
+            return dict(job or {"status": "idle"})
 
     @app.get("/api/projects/{project_id}/status")
     def status(project_id: str):
@@ -128,7 +161,8 @@ def create_app(database_path: Path, token: str, origin="http://127.0.0.1:5173"):
                 .where(SourceFile.repository_id == project_id)
                 .order_by(SourceFile.path)
             )
-            return [
+            # Encode large file lists in this request thread, not the event loop.
+            return JSONResponse([
                 {
                     "id": f.id,
                     "path": f.path,
@@ -138,7 +172,7 @@ def create_app(database_path: Path, token: str, origin="http://127.0.0.1:5173"):
                     "size": f.size,
                 }
                 for f in rows
-            ]
+            ])
 
     @app.get("/api/projects/{project_id}/symbols")
     def symbols(
@@ -186,6 +220,8 @@ def create_app(database_path: Path, token: str, origin="http://127.0.0.1:5173"):
     @app.get("/api/projects/{project_id}/symbols/{symbol_id}")
     def symbol(project_id: str, symbol_id: str):
         with sessions() as session:
+            # SQLite legacy mode does not begin a snapshot for SELECT alone.
+            session.connection().exec_driver_sql("BEGIN")
             repo = repository(session, project_id)
             e = session.get(Entity, symbol_id)
             if not e or e.repository_id != project_id:
@@ -219,10 +255,21 @@ def create_app(database_path: Path, token: str, origin="http://127.0.0.1:5173"):
                 warning = str(exc)
             related = list(
                 session.scalars(
-                    select(Entity).where(Entity.repository_id == project_id)
+                    select(Entity).where(
+                        Entity.repository_id == project_id,
+                        (Entity.file_id == e.file_id) | (Entity.target_id == symbol_id),
+                    )
                 )
             )
             related_by_id = {item.id: item for item in related}
+
+            pending = {item.scope_id for item in related if item.scope_id} - related_by_id.keys()
+            while pending:
+                parents = list(session.scalars(select(Entity).where(
+                    Entity.repository_id == project_id, Entity.id.in_(pending),
+                )))
+                related_by_id.update((parent.id, parent) for parent in parents)
+                pending = {parent.scope_id for parent in parents if parent.scope_id} - related_by_id.keys()
 
             def belongs(item):
                 scope = item.scope_id
@@ -280,37 +327,64 @@ def create_app(database_path: Path, token: str, origin="http://127.0.0.1:5173"):
         include_ownership: bool = True,
         group_calls: bool = True,
     ):
-        with sessions() as session:
-            repository(session, project_id)
-            fs = list(
-                session.scalars(
+        if not graph_lock.acquire(blocking=False):
+            raise HTTPException(429, "A graph is already being generated; retry shortly")
+        try:
+            with sessions() as session:
+                # Keep files and entities from the same committed scan.
+                session.connection().exec_driver_sql("BEGIN")
+                repository(session, project_id)
+                file_query = (
                     select(SourceFile)
                     .where(SourceFile.repository_id == project_id)
                     .order_by(SourceFile.path)
                 )
-            )
-            es = list(
-                session.scalars(
-                    select(Entity)
-                    .where(Entity.repository_id == project_id)
-                    .order_by(Entity.file_id, Entity.start_byte)
+                overview = view == "dependency" and not (start or file_id)
+                if overview:
+                    # One extra row preserves truncation without loading the whole repo.
+                    file_query = file_query.limit(limit + 1)
+                fs = list(session.scalars(file_query))
+                entity_query = select(Entity).where(Entity.repository_id == project_id)
+                if view == "dependency":
+                    entity_query = entity_query.where(Entity.kind == "import")
+                    if overview:
+                        entity_query = entity_query.where(Entity.file_id.in_([f.id for f in fs]))
+                elif view == "flow":
+                    owner = session.get(Entity, start) if start else None
+                    if owner and owner.repository_id == project_id:
+                        targets = select(Entity.target_id).where(
+                            Entity.repository_id == project_id,
+                            Entity.file_id == owner.file_id,
+                            Entity.target_id.is_not(None),
+                        )
+                        entity_query = entity_query.where(
+                            (Entity.file_id == owner.file_id) | Entity.id.in_(targets)
+                        )
+                    else:
+                        entity_query = entity_query.where(Entity.id == start)
+                es = list(
+                    session.scalars(
+                        entity_query
+                        .order_by(Entity.file_id, Entity.start_byte)
+                    )
                 )
-            )
-            return build_graph(
-                fs,
-                es,
-                view,
-                start,
-                direction,
-                depth,
-                limit,
-                file_id,
-                set(edge_types.split(",")) if edge_types else None,
-                include_data,
-                include_calls,
-                include_ownership,
-                group_calls,
-            )
+                return build_graph(
+                    fs,
+                    es,
+                    view,
+                    start,
+                    direction,
+                    depth,
+                    limit,
+                    file_id,
+                    set(edge_types.split(",")) if edge_types else None,
+                    include_data,
+                    include_calls,
+                    include_ownership,
+                    group_calls,
+                )
+        finally:
+            graph_lock.release()
 
     @app.get(
         "/api/projects/{project_id}/functions/{symbol_id}/flow", response_model=Graph

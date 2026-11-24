@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
@@ -35,6 +35,8 @@ export default function App() {
   const cache = useQueryClient();
   const [search, setSearch] = useState("");
   const [tab, setTab] = useState("files");
+  const [fileFilter, setFileFilter] = useState("");
+  const [filePage, setFilePage] = useState(0);
   const [edge, setEdge] = useState<GraphEdge | null>(null);
   const [error, setError] = useState("");
   const [scanStarting, setScanStarting] = useState(false);
@@ -62,6 +64,17 @@ export default function App() {
     queryFn: ({ signal }) => request<SourceFile[]>(base + "/files", { signal }),
     enabled: !!base && !running,
   });
+  const matchingFiles = useMemo(
+    () => (files.data || []).filter((file) =>
+      file.path.toLowerCase().includes(fileFilter.toLowerCase())),
+    [files.data, fileFilter],
+  );
+  const filePages = Math.max(1, Math.ceil(matchingFiles.length / 200));
+  const currentFilePage = Math.min(filePage, filePages - 1);
+  useEffect(() => {
+    const index = matchingFiles.findIndex((file) => file.id === s.file);
+    if (index >= 0) setFilePage(Math.floor(index / 200));
+  }, [matchingFiles, s.file]);
   const symbols = useQuery({
     queryKey: ["symbols", base, revision, search],
     queryFn: ({ signal }) =>
@@ -187,6 +200,10 @@ export default function App() {
       setScanStarting(false);
     }
   }
+  const cancelScan = useMutation({
+    mutationFn: () => request<Status>(base + "/cancel", { method: "POST" }),
+    onError: (error: Error) => setError(error.message),
+  });
   const scan = useMutation({
     mutationFn: () => startScan(s.project!),
     onSuccess: () => setError(""),
@@ -275,6 +292,12 @@ export default function App() {
           <RefreshCw size={14} className={running ? "spin" : ""} />
           {running ? "Analyzing…" : "Scan"}
         </button>
+        {running && (
+          <button disabled={cancelScan.isPending || scanStarting}
+            onClick={() => cancelScan.mutate()}>
+            Cancel analysis
+          </button>
+        )}
       </header>
       {visibleError && (
         <div className="error-banner">
@@ -300,9 +323,25 @@ export default function App() {
               </button>
             ))}
           </nav>
+          {tab === "files" && (
+            <div className="file-pagination">
+              <input aria-label="Filter files" placeholder="Filter file paths…"
+                value={fileFilter} onChange={(event) => {
+                  setFileFilter(event.target.value);
+                  setFilePage(0);
+                }} />
+              <div>
+                <button disabled={currentFilePage === 0}
+                  onClick={() => setFilePage(currentFilePage - 1)}>Previous</button>
+                <span> {currentFilePage + 1} / {filePages} </span>
+                <button disabled={currentFilePage + 1 >= filePages}
+                  onClick={() => setFilePage(currentFilePage + 1)}>Next</button>
+              </div>
+            </div>
+          )}
           <div className="explorer-content">
             {tab === "files"
-              ? files.data?.map((f) => (
+              ? matchingFiles.slice(currentFilePage * 200, (currentFilePage + 1) * 200).map((f) => (
                   <div key={f.id}>
                     <button
                       className={
@@ -543,6 +582,7 @@ export default function App() {
             <div className="welcome">
               <RefreshCw size={30} className="spin" />
               <h2>Analyzing repository</h2>
+              <p>{status.data?.phase || "Starting"}</p>
               <p>
                 {status.data?.parsed || 0} parsed · {status.data?.skipped || 0}{" "}
                 skipped · {status.data?.discovered || 0} discovered
@@ -798,6 +838,8 @@ export default function App() {
           <span className={"live-dot " + (running ? "busy" : "")} />
           {status.data?.status === "complete"
             ? "Analysis complete"
+            : status.data?.status === "cancelled"
+              ? "Analysis cancelled"
             : running
               ? "Analyzing"
               : "Ready"}

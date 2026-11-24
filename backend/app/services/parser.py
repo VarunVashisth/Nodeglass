@@ -1,3 +1,5 @@
+# Keep tree-sitter below 0.26 until its Point reference-counting crash is fixed
+# in a validated release: https://github.com/tree-sitter/py-tree-sitter/issues/500
 from functools import lru_cache
 
 import tree_sitter_javascript

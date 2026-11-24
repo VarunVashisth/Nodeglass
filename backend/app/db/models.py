@@ -53,7 +53,7 @@ class Entity(Base):
         ForeignKey("entities.id", ondelete="SET NULL"), nullable=True, index=True
     )
     target_file_id: Mapped[str | None] = mapped_column(
-        ForeignKey("files.id", ondelete="SET NULL"), nullable=True
+        ForeignKey("files.id", ondelete="SET NULL"), nullable=True, index=True
     )
     resolution: Mapped[str] = mapped_column(default="unresolved")
     start_byte: Mapped[int]

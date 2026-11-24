@@ -160,6 +160,26 @@ nav button.active {
   color: #c5dfb9;
   border-bottom: 2px solid #c5dfb9;
 }
+.file-pagination {
+  padding: 10px 12px;
+  border-bottom: 1px solid #272e38;
+}
+.file-pagination input {
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 6px;
+  border: 1px solid #2c333e;
+  border-radius: 5px;
+  background: #101216;
+}
+.file-pagination > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.file-pagination button {
+  padding: 4px 6px;
+}
 .explorer-content {
   flex: 1;
   overflow: auto;

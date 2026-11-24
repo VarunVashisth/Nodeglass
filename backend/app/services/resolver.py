@@ -8,12 +8,13 @@ from pathlib import PurePosixPath
 SYMBOLS = {"function", "method", "class", "variable", "parameter"}
 
 
-def resolve(files, entities):
+def resolve(files, entities, checkpoint=lambda: None):
     by_id = {e.id: e for e in entities}
     by_path = {f.path: f for f in files}
     file_map = {f.id: f for f in files}
     tables = defaultdict(lambda: defaultdict(list))
     for e in entities:
+        checkpoint()
         e.target_id = None
         e.target_file_id = None
         e.resolution = "resolved" if e.kind in SYMBOLS else "unresolved"
@@ -103,6 +104,7 @@ def resolve(files, entities):
                 scope = by_id[scope].scope_id
 
     for e in entities:
+        checkpoint()
         if e.kind != "import":
             continue
         target = module_file(e)
@@ -316,6 +318,7 @@ def resolve(files, entities):
             e.resolution = "external"  # origin recognized, no fictional local target
 
     for e in entities:
+        checkpoint()
         if e.kind in {"reference", "call"}:
             target, status = expression(e, e.name)
             # Calling a variable/parameter of unknown callable type is unresolved.
@@ -327,10 +330,8 @@ def resolve(files, entities):
                 value = target.details.get("value")
                 arrow = [
                     s
-                    for s in entities
-                    if s.file_id == target.file_id
-                    and s.scope_id == target.scope_id
-                    and s.name == target.name
+                    for s in tables[(target.file_id, target.scope_id)].get(target.name, [])
+                    if s.name == target.name
                     and s.kind == "function"
                     and s.start_byte >= target.start_byte
                     and value

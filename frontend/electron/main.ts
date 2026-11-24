@@ -63,11 +63,13 @@ async function backend() {
         ".venv",
         process.platform === "win32" ? "Scripts/python.exe" : "bin/python",
       );
+  let diagnostics = "";
   child = spawn(executable, app.isPackaged ? [] : ["-m", "backend.entry"], {
     cwd: app.isPackaged ? app.getPath("userData") : root,
     env: {
       ...process.env,
       NODEGLASS_TOKEN: token,
+      PYTHONFAULTHANDLER: "1",
       NODEGLASS_DATA_DIR: app.getPath("userData"),
       NODEGLASS_ORIGIN: origin,
     },
@@ -75,9 +77,11 @@ async function backend() {
     windowsHide: true,
   });
   // Backend diagnostics never include the launch token.
-  child.stderr?.on("data", (data) =>
-    console.error(String(data).replaceAll(token, "[redacted]")),
-  );
+  child.stderr?.on("data", (data) => {
+    const message = String(data).replaceAll(token, "[redacted]");
+    diagnostics = (diagnostics + message).slice(-8000);
+    console.error(message);
+  });
   const port = await new Promise<number>((accept, reject) => {
     const timer = setTimeout(
       () => reject(new Error("Backend startup timed out")),
@@ -109,11 +113,13 @@ async function backend() {
       reject(new Error("Backend exited during startup"));
     });
   });
-  child.once("exit", () => {
+  child.once("exit", (code, signal) => {
     if (!closing)
       dialog.showErrorBox(
         "Backend stopped",
-        "The local analysis server stopped. Restart Nodeglass to reconnect.",
+        "The local analysis server stopped. Restart Nodeglass to reconnect.\n\n" +
+          (signal ? `Signal: ${signal}` : `Exit code: ${code}`) +
+          (diagnostics ? `\n\n${diagnostics.slice(-2000)}` : ""),
       );
   });
   return { url: `http://127.0.0.1:${port}`, token };
