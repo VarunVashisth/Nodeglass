@@ -1,5 +1,7 @@
 """Conservative lexical and local-module resolution, rerun after every scan."""
 
+import builtins
+import sys
 from collections import defaultdict
 from pathlib import PurePosixPath
 
@@ -182,6 +184,137 @@ def resolve(files, entities):
             else (None, "ambiguous" if matches else "unresolved")
         )
 
+    def has_binding(e, name):
+        scope = e.scope_id
+        while True:
+            if tables[(e.file_id, scope)].get(name):
+                return True
+            if scope is None:
+                return False
+            owner = by_id.get(scope)
+            scope = owner.scope_id if owner else None
+            if (
+                scope
+                and file_map[e.file_id].language == "python"
+                and by_id[scope].kind == "class"
+            ):
+                scope = by_id[scope].scope_id
+
+    def classify_call(e, target):
+        python = file_map[e.file_id].language == "python"
+        root = e.details.get("callee_root")
+        if "callee_root" not in e.details:
+            candidate = e.name.split(".", 1)[0]
+            root = candidate if candidate.isidentifier() else None
+        binding, _ = lookup(e, root) if root else (None, "unresolved")
+        category, origin, confidence = "unresolved", None, "unknown"
+        diagnostic = None
+        if target:
+            category, confidence = "local", "static"
+        else:
+            imported = binding if binding and binding.kind == "import" else None
+            if binding and binding.kind == "variable":
+                constructor = binding.details.get("initializer_callee")
+                if constructor and constructor.isidentifier():
+                    candidate, _ = lookup(binding, constructor)
+                    if candidate and candidate.kind == "import":
+                        imported = candidate
+                        confidence = "inferred receiver origin"
+            if imported and imported.resolution == "external":
+                origin = imported.details["module"]
+                if imported.details.get("namespace") and e.name == root:
+                    diagnostic = "A module import is used directly as a callable; its callable API is not established by this analysis."
+                standard = (
+                    origin.split(".", 1)[0] in sys.stdlib_module_names
+                    if python
+                    else origin.startswith("node:")
+                    or origin
+                    in {
+                        "fs",
+                        "path",
+                        "os",
+                        "http",
+                        "https",
+                        "url",
+                        "util",
+                        "events",
+                        "stream",
+                        "crypto",
+                        "buffer",
+                    }
+                )
+                category = "standard_library" if standard else "external"
+                confidence = confidence if confidence != "unknown" else "import origin"
+            elif root and not has_binding(e, root) and e.name == root:
+                if python and root in vars(builtins) and callable(vars(builtins)[root]):
+                    value = vars(builtins)[root]
+                    category = (
+                        "builtin_exception"
+                        if isinstance(value, type) and issubclass(value, BaseException)
+                        else "builtin"
+                    )
+                    origin, confidence = "builtins", "language builtin"
+                elif not python and root in {
+                    "Error",
+                    "TypeError",
+                    "Promise",
+                    "parseInt",
+                    "parseFloat",
+                    "Number",
+                    "String",
+                    "Boolean",
+                    "setTimeout",
+                    "setInterval",
+                }:
+                    category, origin, confidence = (
+                        "builtin",
+                        "JavaScript globals",
+                        "language builtin",
+                    )
+            elif (
+                root
+                and not has_binding(e, root)
+                and not python
+                and root in {"console", "Math", "JSON", "Object", "Array"}
+            ):
+                category, origin, confidence = (
+                    "builtin",
+                    "JavaScript globals",
+                    "language builtin",
+                )
+            elif binding and binding.kind in {"variable", "parameter"}:
+                category, confidence = (
+                    "dynamic_call",
+                    "receiver/callable binding known; implementation unknown",
+                )
+            elif root is None and e.details.get("callee_kind") in {
+                "attribute",
+                "member_expression",
+                "subscript_expression",
+                "subscript",
+                "call",
+                "call_expression",
+            }:
+                category, confidence = (
+                    "value_expression",
+                    "computed receiver; implementation unknown",
+                )
+        e.details = {
+            **e.details,
+            "classification": category,
+            "origin": origin,
+            "classification_confidence": confidence,
+            "diagnostic": diagnostic,
+            "target_generator": bool(target and target.details.get("generator")),
+            "execution_note": (
+                "This call creates a generator; its body runs when iterated."
+                if target and target.details.get("generator")
+                else None
+            ),
+        }
+        if category in {"builtin", "builtin_exception", "standard_library", "external"}:
+            e.resolution = "external"  # origin recognized, no fictional local target
+
     for e in entities:
         if e.kind in {"reference", "call"}:
             target, status = expression(e, e.name)
@@ -207,6 +340,8 @@ def resolve(files, entities):
                 status = "resolved" if target else "unresolved"
             e.target_id = target.id if target else None
             e.resolution = status
+            if e.kind == "call":
+                classify_call(e, target)
         elif e.kind == "hook":
             handler = by_id.get(e.details.get("handler_id"))
             if not handler and e.details.get("handler"):
@@ -249,12 +384,14 @@ def resolve(files, entities):
                 bases.append(
                     {
                         "expression": base,
-                        "target_id": target.id
-                        if target and target.kind == "class"
-                        else None,
-                        "resolution": status
-                        if target and target.kind == "class"
-                        else "unresolved",
+                        "target_id": (
+                            target.id if target and target.kind == "class" else None
+                        ),
+                        "resolution": (
+                            status
+                            if target and target.kind == "class"
+                            else "unresolved"
+                        ),
                     }
                 )
             e.details = {**e.details, "resolved_bases": bases}

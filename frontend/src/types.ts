@@ -56,6 +56,7 @@ export interface Graph {
 }
 export interface Status {
   status: string;
+  scan_id?: string;
   discovered?: number;
   parsed?: number;
   skipped?: number;

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
@@ -14,12 +14,15 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { request } from "./api";
+import { request, isMissingEntity, retryDetail } from "./api";
 import { useStore } from "./store";
 import GraphCanvas from "./GraphCanvas";
+import FlowInspector from "./FlowInspector";
+import CallInspector from "./CallInspector";
 import SourceLine from "./SourceLine";
 import type {
   Graph,
+  Project,
   GraphEdge,
   SourceFile,
   Status,
@@ -34,16 +37,26 @@ export default function App() {
   const [tab, setTab] = useState("files");
   const [edge, setEdge] = useState<GraphEdge | null>(null);
   const [error, setError] = useState("");
+  const [scanStarting, setScanStarting] = useState(false);
+  const [callSiteSelection, setCallSiteSelection] = useState<{
+    group: string;
+    id: string | undefined;
+  } | null>(null);
+  const [showFlowData, setShowFlowData] = useState(false);
+  const [showFlowCalls, setShowFlowCalls] = useState(false);
+  const [showOwnership, setShowOwnership] = useState(true);
+  const [expandCallSites, setExpandCallSites] = useState(false);
   const base = s.project ? `/api/projects/${s.project.id}` : "";
   const status = useQuery({
     queryKey: ["status", s.project?.id],
-    queryFn: () => request<Status>(base + "/status"),
+    queryFn: ({ signal }) => request<Status>(base + "/status", { signal }),
     enabled: !!base,
     refetchInterval: (query) =>
       query.state.data?.status === "running" ? 400 : 2000,
   });
-  const running = status.data?.status === "running";
-  const revision = status.data?.status;
+  const running = scanStarting || status.data?.status === "running";
+  // Status strings repeat across scans; a unique generation identifies one snapshot.
+  const revision = status.data?.scan_id || "initial";
   const files = useQuery({
     queryKey: ["files", base, revision],
     queryFn: ({ signal }) => request<SourceFile[]>(base + "/files", { signal }),
@@ -57,13 +70,21 @@ export default function App() {
       }),
     enabled: !!base && !running,
   });
-  const flowStart = s.view === "flow" ? s.focus || s.selected : s.focus;
+  const flowStart = s.view === "flow" ? s.flowFunctionId : s.focus;
   const params = new URLSearchParams({
     view: s.view,
     depth: String(s.depth),
     direction: s.direction,
   });
   if (flowStart) params.set("start", flowStart);
+  if (s.view === "flow") {
+    params.set("include_data", String(showFlowData));
+    params.set("include_calls", String(showFlowCalls));
+  }
+  if (s.view === "calls") {
+    params.set("include_ownership", String(showOwnership));
+    params.set("group_calls", String(!expandCallSites));
+  }
   if (s.file) params.set("file_id", s.file);
   const graph = useQuery({
     queryKey: ["graph", base, revision, params.toString()],
@@ -71,31 +92,106 @@ export default function App() {
       request<Graph>(base + "/graph?" + params, { signal }),
     enabled: !!base && !running,
   });
+  const flowNode = graph.data?.nodes.find(
+    (n) => n.id === s.selected && n.metadata.flow_node,
+  );
+  const callNode = graph.data?.nodes.find(
+    (n) => n.id === s.selected && Array.isArray(n.metadata.call_sites),
+  );
+  const callGroupKey = `${base}:${callNode?.id || ""}`;
+  const selectCallSite = useCallback(
+    (id: string | undefined) => {
+      setCallSiteSelection((previous) =>
+        previous?.group === callGroupKey && previous.id === id
+          ? previous
+          : { group: callGroupKey, id },
+      );
+    },
+    [callGroupKey],
+  );
   const selectedSymbol =
-    symbols.data?.some((x) => x.id === s.selected) ||
-    graph.data?.nodes.some(
-      (n) =>
-        n.id === s.selected &&
-        !["file", "module", "external", "unresolved"].includes(n.type),
-    );
+    !flowNode &&
+    !callNode &&
+    (symbols.data?.some((x) => x.id === s.selected) ||
+      graph.data?.nodes.some(
+        (n) => n.id === s.selected && n.metadata.entity_id === n.id,
+      ));
   const detail = useQuery({
     queryKey: ["detail", base, s.selected, revision],
     queryFn: ({ signal }) =>
       request<SymbolDetail>(base + "/symbols/" + s.selected, { signal }),
-    enabled: !!base && !!s.selected && selectedSymbol && !running,
+    // Undefined means enabled to Query; missing lookup data must explicitly disable it.
+    enabled: !!base && !!s.selected && !!selectedSymbol && !running,
+    retry: retryDetail,
   });
-  const scan = useMutation({
-    mutationFn: () => request<Status>(base + "/scan", { method: "POST" }),
-    onSuccess: (data) => {
-      cache.setQueryData(["status", s.project?.id], data);
-      setError("");
+  const onMissing = useCallback(
+    (id: string) => {
+      s.forgetEntity(id);
+      setEdge(null);
+      // A scan from another client can commit between polling and a detail request.
+      // Refresh its generation rather than repeatedly retrying an obsolete ID.
+      cache.invalidateQueries({
+        queryKey: ["status", s.project?.id],
+        exact: true,
+      });
     },
-    onError: (e) => setError(e.message),
-  });
+    [cache, s.forgetEntity, s.project?.id],
+  );
   useEffect(() => {
-    if (status.data?.status === "complete")
-      cache.invalidateQueries({ predicate: (q) => q.queryKey[0] !== "status" });
-  }, [status.data?.status, cache]);
+    if (s.selected && selectedSymbol && isMissingEntity(detail.error))
+      onMissing(s.selected);
+  }, [detail.error, selectedSymbol, s.selected, onMissing]);
+  useEffect(() => {
+    if (running || !graph.isSuccess || !symbols.isSuccess || !files.isSuccess)
+      return;
+    if (
+      s.selected &&
+      !graph.data.nodes.some((n) => n.id === s.selected) &&
+      !symbols.data.some((n) => n.id === s.selected) &&
+      !files.data.some((f) => f.id === s.selected)
+    ) {
+      s.forgetEntity(s.selected);
+      setEdge(null);
+    }
+  }, [
+    running,
+    graph.data,
+    graph.isSuccess,
+    symbols.data,
+    symbols.isSuccess,
+    files.data,
+    files.isSuccess,
+    s.selected,
+    s.forgetEntity,
+  ]);
+  async function startScan(project: Project) {
+    setScanStarting(true);
+    setEdge(null);
+    const projectBase = `/api/projects/${project.id}`;
+    const statusKey = ["status", project.id];
+    try {
+      // Cancel old snapshot requests before replacement can delete their entities.
+      await cache.cancelQueries({
+        predicate: (query) =>
+          query.queryKey[1] === projectBase ||
+          (query.queryKey[0] === "status" && query.queryKey[1] === project.id),
+      });
+      const data = await request<Status>(projectBase + "/scan", {
+        method: "POST",
+      });
+      // An initial idle poll must not overwrite this scan's running/complete state.
+      await cache.cancelQueries({ queryKey: statusKey, exact: true });
+      cache.setQueryData(statusKey, data);
+      return data;
+    } finally {
+      setScanStarting(false);
+    }
+  }
+  const scan = useMutation({
+    mutationFn: () => startScan(s.project!),
+    onSuccess: () => setError(""),
+    onError: (error) => setError(error.message),
+  });
   async function open() {
     try {
       if (!window.nodeglass)
@@ -107,11 +203,7 @@ export default function App() {
         s.setProject(project);
         setError("");
         setEdge(null);
-        const state = await request<Status>(
-          `/api/projects/${project.id}/scan`,
-          { method: "POST" },
-        );
-        cache.setQueryData(["status", project.id], state);
+        await startScan(project);
       }
     } catch (e) {
       setError(String(e));
@@ -120,6 +212,8 @@ export default function App() {
   function select(id: string) {
     setEdge(null);
     s.setSelected(id);
+    // Selection never navigates a function flow. Resolved call actions do so explicitly.
+    if (s.view === "flow") return;
     const file = files.data?.find((f) => f.id === id);
     if (file) {
       s.setFile(id);
@@ -141,7 +235,9 @@ export default function App() {
     files.error?.message ||
     symbols.error?.message ||
     graph.error?.message ||
-    detail.error?.message ||
+    (selectedSymbol && !running && !isMissingEntity(detail.error)
+      ? detail.error?.message
+      : "") ||
     status.error?.message;
   return (
     <div className="app">
@@ -310,7 +406,30 @@ export default function App() {
                 <button
                   key={v}
                   className={s.view === v ? "active" : ""}
-                  onClick={() => s.setView(v)}
+                  onClick={() => {
+                    if (v === "flow") {
+                      const selected = symbols.data?.find(
+                        (x) => x.id === s.selected,
+                      );
+                      const selectedNode = graph.data?.nodes.find(
+                        (n) => n.id === s.selected,
+                      );
+                      const kind =
+                        selected?.kind ||
+                        (selectedNode?.metadata.statement_kind
+                          ? undefined
+                          : selectedNode?.type);
+                      if (
+                        s.selected &&
+                        kind &&
+                        ["function", "method"].includes(kind)
+                      ) {
+                        s.openFunctionFlow(s.selected);
+                        return;
+                      }
+                    }
+                    s.setView(v);
+                  }}
                 >
                   {v === "dependency"
                     ? "Dependencies"
@@ -348,10 +467,60 @@ export default function App() {
                 ? "Module relationships"
                 : s.view === "calls"
                   ? "Possible call paths"
-                  : "Function statements & dependencies"}
+                  : "Execution flow · source order"}
             </span>
-            <span>STATIC ANALYSIS · {s.direction.toUpperCase()}</span>
+            <span>
+              {s.view === "flow"
+                ? "STATIC · POSSIBLE PATHS"
+                : `STATIC ANALYSIS · ${s.direction.toUpperCase()}`}
+            </span>
           </div>
+          {s.view === "calls" && (
+            <div className="flow-options call-options">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={showOwnership}
+                  onChange={(e) => setShowOwnership(e.target.checked)}
+                />
+                Ownership
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={expandCallSites}
+                  onChange={(e) => setExpandCallSites(e.target.checked)}
+                />
+                Expand call sites
+              </label>
+              <small>
+                Ownership is structure, not execution · traversal follows calls
+                only
+              </small>
+            </div>
+          )}
+          {s.view === "flow" && (
+            <div className="flow-options">
+              <span>Control flow</span>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={showFlowData}
+                  onChange={(e) => setShowFlowData(e.target.checked)}
+                />
+                Data dependencies
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={showFlowCalls}
+                  onChange={(e) => setShowFlowCalls(e.target.checked)}
+                />
+                Call relationships
+              </label>
+              <small>Possible paths · expressions are atomic</small>
+            </div>
+          )}
           {graph.data?.warning && (
             <div className="warning">{graph.data.warning}</div>
           )}
@@ -386,6 +555,8 @@ export default function App() {
             <div className="welcome">Loading graph…</div>
           ) : (
             <GraphCanvas
+              key={s.view}
+              isFlow={s.view === "flow"}
               graph={graph.data || emptyGraph}
               selected={s.selected}
               onSelect={select}
@@ -408,7 +579,9 @@ export default function App() {
               </button>
             )}
           </div>
-          {edge ? (
+          {running ? (
+            <p className="muted empty-small">Refreshing analysis…</p>
+          ) : edge ? (
             <div className="inspection">
               <span className="type-tag">{edge.type}</span>
               <h2>Relationship</h2>
@@ -433,6 +606,29 @@ export default function App() {
                 Inspect target
               </button>
             </div>
+          ) : callNode ? (
+            <CallInspector
+              key={`${base}:${callNode.id}`}
+              node={callNode}
+              base={base}
+              revision={revision}
+              onMissing={onMissing}
+              requestedSite={
+                callSiteSelection?.group === callGroupKey
+                  ? callSiteSelection.id
+                  : undefined
+              }
+              onSelectSite={selectCallSite}
+            />
+          ) : flowNode ? (
+            <FlowInspector
+              node={flowNode}
+              onNavigate={(id) => {
+                s.setSelected(id);
+                s.openFunctionFlow(id);
+                setEdge(null);
+              }}
+            />
           ) : detail.data && selectedSymbol ? (
             <div className="inspection">
               <span className="type-tag">{detail.data.kind}</span>
@@ -467,6 +663,14 @@ export default function App() {
                   </>
                 )}
               </dl>
+              {["assignment", "control", "return", "call"].includes(
+                detail.data.kind,
+              ) && (
+                <>
+                  <h4>STATEMENT DETAILS</h4>
+                  <pre>{JSON.stringify(detail.data.metadata, null, 2)}</pre>
+                </>
+              )}
               {["function", "method"].includes(detail.data.kind) && (
                 <div className="explore-actions">
                   <button
@@ -481,8 +685,7 @@ export default function App() {
                   </button>
                   <button
                     onClick={() => {
-                      s.setView("flow");
-                      s.setFocus(detail.data!.id);
+                      s.openFunctionFlow(detail.data!.id);
                     }}
                   >
                     View function flow

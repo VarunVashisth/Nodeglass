@@ -5,7 +5,8 @@ from pathspec import GitIgnoreSpec
 from sqlalchemy import delete, insert, select
 
 from ..db.models import Entity, SourceFile
-from .extractor import extract, stable
+from .extractor import ANALYSIS_VERSION, extract, stable
+from .flow_structure import FLOW_VERSION
 from .parser import EXTENSIONS, parse
 from .resolver import resolve
 
@@ -68,6 +69,28 @@ def scan(session, repository, progress):
             select(SourceFile).where(SourceFile.repository_id == repository.id)
         )
     }
+    outdated = {
+        e.file_id
+        for e in session.scalars(
+            select(Entity).where(
+                Entity.repository_id == repository.id,
+                Entity.kind.in_(["function", "method"]),
+            )
+        )
+        if e.details.get("flow_version") != FLOW_VERSION
+    }
+    outdated.update(
+        session.scalars(
+            select(Entity.file_id)
+            .where(
+                Entity.repository_id == repository.id,
+                Entity.details["analysis_version"]
+                .as_integer()
+                .is_distinct_from(ANALYSIS_VERSION),
+            )
+            .distinct()
+        )
+    )
     paths = list(discover(root))
     progress.update(
         discovered=len(paths), parsed=0, skipped=0, errors=0, unchanged=0, deleted=0
@@ -85,7 +108,12 @@ def scan(session, repository, progress):
                 raise ValueError("File exceeds the 2 MiB analysis limit")
             source = path.read_bytes()
             digest = sha256(source).hexdigest()
-            if file and file.content_hash == digest and file.language == language:
+            if (
+                file
+                and file.id not in outdated
+                and file.content_hash == digest
+                and file.language == language
+            ):
                 progress["unchanged"] += 1
                 progress["skipped"] += 1
                 file.modified = stat.st_mtime

@@ -662,3 +662,287 @@ footer > span:first-child {
 .syntax-comment {
   color: #61758a;
 }
+
+/* Semantic function flow: execution blocks stay legible when any block is selected. */
+.function-flow .code-node {
+  width: 250px;
+  min-height: 108px;
+  border-left-width: 3px;
+  background: #1a202b;
+}
+.function-flow .code-node strong {
+  white-space: pre-line;
+  font-size: 12px;
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+}
+.function-flow .code-node.selected {
+  outline: 2px solid #e1e9f0;
+  outline-offset: 3px;
+  box-shadow: none;
+}
+.function-flow .flow_entry,
+.function-flow .flow_call {
+  border-color: #6caaeb;
+  background: #17283b;
+}
+.flow_entry .node-kind,
+.flow_call .node-kind,
+.legend-blue {
+  color: #94c5fa;
+}
+.function-flow .flow_condition,
+.function-flow .flow_loop {
+  border-color: #d8ad57;
+  background: #30291b;
+  border-radius: 14px;
+}
+.flow_condition .node-kind,
+.flow_loop .node-kind,
+.legend-amber {
+  color: #e5c276;
+}
+.function-flow .flow_operation,
+.function-flow .flow_try {
+  border-color: #ac8ed1;
+  background: #282236;
+}
+.flow_operation .node-kind,
+.flow_try .node-kind,
+.legend-purple {
+  color: #c5a8e8;
+}
+.function-flow .flow_return {
+  border-color: #73b88a;
+  background: #1a3025;
+  border-radius: 14px;
+}
+.flow_return .node-kind,
+.legend-green {
+  color: #91d2a6;
+}
+.function-flow .flow_exception {
+  border-color: #d28482;
+  background: #352122;
+}
+.flow_exception .node-kind,
+.legend-red {
+  color: #eca5a0;
+}
+.function-flow .flow_break,
+.function-flow .flow_continue,
+.function-flow .flow_opaque {
+  border-color: #8994a5;
+}
+.flow-inputs {
+  font-size: 10px;
+  color: #b1bdcb;
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+}
+.flow-region {
+  margin-left: auto;
+  font-size: 8px;
+  text-transform: none;
+  letter-spacing: 0;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.flow-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 8px 15px;
+  border-bottom: 1px solid #29313c;
+  font-size: 10px;
+  color: #93a2b6;
+}
+.flow-options > span {
+  color: #ced8e4;
+}
+.flow-options label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+.flow-options input {
+  accent-color: #95b6df;
+}
+.flow-options small {
+  color: #6d7e94;
+  font-size: 9px;
+}
+.flow-inspection h2 {
+  white-space: pre-line;
+  font-family: ui-monospace, monospace;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.flow-inspection p {
+  font-size: 11px;
+  line-height: 1.7;
+}
+.flow-call-detail {
+  margin-bottom: 14px;
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+.flow-call-detail small {
+  display: block;
+  color: #8293a8;
+  margin: 6px 0;
+  line-height: 1.6;
+}
+.flow-call-detail button {
+  font-size: 10px;
+}
+.function-flow .legend {
+  flex-wrap: wrap;
+  max-width: 85%;
+  justify-content: flex-end;
+  line-height: 1.7;
+}
+.function-flow .react-flow__handle[data-handleid="loop-source"],
+.function-flow .react-flow__handle[data-handleid="loop-target"] {
+  opacity: 0;
+  pointer-events: none;
+}
+.flow-tag-entry,
+.flow-tag-call {
+  color: #94c5fa;
+  background: #17283b;
+  border-color: #6caaeb;
+}
+.flow-tag-condition,
+.flow-tag-loop {
+  color: #e5c276;
+  background: #30291b;
+  border-color: #d8ad57;
+}
+.flow-tag-operation,
+.flow-tag-try {
+  color: #c5a8e8;
+  background: #282236;
+  border-color: #ac8ed1;
+}
+.flow-tag-exception {
+  color: #eca5a0;
+  background: #352122;
+  border-color: #d28482;
+}
+
+/* Definitions use a stable identity palette; execution blocks retain semantic roles. */
+.code-node {
+  width: 230px;
+  min-height: 100px;
+}
+.code-node strong {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  line-height: 1.4;
+}
+.code-node.file,
+.code-node.module,
+.code-node.module_execution {
+  border-color: #6795c4;
+  background: #192737;
+}
+.file .node-kind,
+.module .node-kind,
+.module_execution .node-kind {
+  color: #9ac5f2;
+}
+.code-node.function {
+  border-color: #709e82;
+  background: #1c2c24;
+}
+.function .node-kind {
+  color: #a0d0ae;
+}
+.code-node.method {
+  border-color: #62a8a4;
+  background: #1a2d2d;
+}
+.method .node-kind {
+  color: #93cfcb;
+}
+.code-node.class {
+  border-color: #9d80bf;
+  background: #2a2336;
+}
+.class .node-kind {
+  color: #c4a5e7;
+}
+.code-node.builtin,
+.code-node.builtin_exception,
+.code-node.standard_library,
+.code-node.external {
+  border-color: #7c85bd;
+  background: #22283a;
+}
+.builtin .node-kind,
+.builtin_exception .node-kind,
+.standard_library .node-kind,
+.external .node-kind {
+  color: #abb5e5;
+}
+.code-node.dynamic_call,
+.code-node.value_expression,
+.code-node.unresolved {
+  border-color: #657180;
+  background: #242a32;
+  border-style: dashed;
+}
+.dynamic_call .node-kind,
+.value_expression .node-kind,
+.unresolved .node-kind {
+  color: #a2adbc;
+}
+.code-node.variable,
+.code-node.parameter {
+  border-color: #7b8ca2;
+  background: #232c37;
+}
+.code-node.error {
+  border-color: #c47c7c;
+  background: #352326;
+}
+.react-flow__handle[data-handleid="summary-source"] {
+  opacity: 0;
+  pointer-events: none;
+}
+.node-kind {
+  white-space: nowrap;
+  font-size: 8px;
+  letter-spacing: 0.7px;
+}
+.legend {
+  flex-wrap: wrap;
+  max-width: 85%;
+  justify-content: flex-end;
+  line-height: 1.7;
+}
+.legend-call {
+  color: #93b9af;
+}
+.legend-conditional {
+  color: #c6aa71;
+}
+.legend-own {
+  color: #8a9ab0;
+}
+.legend-import {
+  color: #9da8d5;
+}
+.legend-unknown {
+  color: #97a1af;
+}

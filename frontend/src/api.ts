@@ -1,3 +1,18 @@
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+export function isMissingEntity(error: unknown) {
+  return error instanceof ApiError && error.status === 404;
+}
+export function retryDetail(failures: number, error: Error) {
+  return !isMissingEntity(error) && failures < 1;
+}
 let connection: Promise<{ url: string; token: string }> | undefined;
 export async function request<T>(
   path: string,
@@ -19,7 +34,8 @@ export async function request<T>(
   });
   const data = await response.json();
   if (!response.ok)
-    throw new Error(
+    throw new ApiError(
+      response.status,
       typeof data.detail === "string"
         ? data.detail
         : `Request failed (${response.status})`,

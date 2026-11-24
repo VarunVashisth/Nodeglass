@@ -3,6 +3,9 @@
 from hashlib import sha256
 
 from .parser import walk
+from .flow_structure import FLOW_VERSION, structure
+
+ANALYSIS_VERSION = 3
 
 FUNCTIONS = {
     "function_definition",
@@ -73,7 +76,7 @@ def extract(repository_id, file_id, source, tree, language):
             "column": n.start_point.column,
             "end_line": n.end_point.row + 1,
             "end_column": n.end_point.column,
-            "details": details or {},
+            "details": {"analysis_version": ANALYSIS_VERSION, **(details or {})},
             "resolution": "unresolved",
         }
         result.append(item)
@@ -190,11 +193,11 @@ def extract(repository_id, file_id, source, tree, language):
                     "decorators": decorators,
                     "expression_name": expression_name,
                     "async": any(c.type == "async" for c in n.children),
-                    "bases": [
-                        text(field(c, "value") or c) for c in bases.named_children
-                    ]
-                    if bases
-                    else [],
+                    "bases": (
+                        [text(field(c, "value") or c) for c in bases.named_children]
+                        if bases
+                        else []
+                    ),
                     "body_range": [body.start_byte, body.end_byte] if body else None,
                     "exported": python
                     or bool(
@@ -215,6 +218,14 @@ def extract(repository_id, file_id, source, tree, language):
                 },
                 prefix + name,
             )
+            if not is_class and body:
+                item["details"].update(
+                    flow_version=FLOW_VERSION,
+                    flow=structure(body, source, language),
+                    signature=source[n.start_byte : body.start_byte]
+                    .decode("utf-8")
+                    .rstrip(),
+                )
             scopes[item["id"]] = item
             for p in param_nodes:
                 for b in bindings(p):
@@ -239,6 +250,24 @@ def extract(repository_id, file_id, source, tree, language):
                     )
                 visit(body, item["id"], prefix + name + ".", ())
             if not is_class:
+
+                def has_own_yield():
+                    stack = [body] if body else []
+                    while stack:
+                        current = stack.pop()
+                        if (
+                            current is not body
+                            and current.type in FUNCTIONS | CLASSES | {"lambda"}
+                        ):
+                            continue
+                        if current.type in {"yield", "yield_expression"}:
+                            return True
+                        stack.extend(current.named_children)
+                    return False
+
+                item["details"]["generator"] = (
+                    n.type.startswith("generator_function") or has_own_yield()
+                )
                 for d in (
                     n.parent.named_children
                     if n.parent and n.parent.type == "decorated_definition"
@@ -413,6 +442,10 @@ def extract(repository_id, file_id, source, tree, language):
         if n.type in {"call", "call_expression", "new_expression"}:
             callee = field(n, "function") or field(n, "constructor")
             args = field(n, "arguments")
+            receiver = field(callee, "object") if callee else None
+            root = callee
+            while root and root.type in {"attribute", "member_expression"}:
+                root = field(root, "object")
             add(
                 n,
                 "call",
@@ -423,6 +456,12 @@ def extract(repository_id, file_id, source, tree, language):
                     "conditional": bool(conditions),
                     "controls": list(conditions),
                     "constructor": n.type == "new_expression",
+                    "callee_kind": callee.type if callee else "unknown",
+                    "callee_root": (
+                        text(root) if root and root.type == "identifier" else None
+                    ),
+                    "receiver": text(receiver),
+                    "expression": text(n),
                 },
             )
             if not python and callee and callee.type == "member_expression" and args:
@@ -453,9 +492,11 @@ def extract(repository_id, file_id, source, tree, language):
                             "receiver": receiver,
                             "path": text(values[0])[1:-1],
                             "handler": text(values[-1]),
-                            "framework_candidate": "express"
-                            if method not in {"on", "addEventListener"}
-                            else "event",
+                            "framework_candidate": (
+                                "express"
+                                if method not in {"on", "addEventListener"}
+                                else "event"
+                            ),
                         },
                     )
         if n.type in {
@@ -494,6 +535,15 @@ def extract(repository_id, file_id, source, tree, language):
                     binding_scope,
                     {
                         "value": text(right),
+                        "initializer_callee": (
+                            text(
+                                field(right, "function") or field(right, "constructor")
+                            )
+                            if right
+                            and right.type
+                            in {"call", "call_expression", "new_expression"}
+                            else None
+                        ),
                         "exported": python
                         or bool(
                             n.parent
@@ -529,7 +579,27 @@ def extract(repository_id, file_id, source, tree, language):
             if not excluded:
                 add(n, "reference", text(n), scope)
         for c in n.named_children:
-            visit(c, scope, prefix, next_conditions)
+            child_conditions = next_conditions
+            if n.type in {
+                "if_statement",
+                "elif_clause",
+                "while_statement",
+                "for_statement",
+                "for_in_statement",
+                "try_statement",
+                "finally_clause",
+            }:
+                # A test/iterable executes before its own branch/body. A try body and
+                # finally are not conditional merely because they are protected.
+                guarded_children = n.children_by_field_name("alternative")
+                body = field(n, "body") or field(n, "consequence")
+                if n.type in {"try_statement", "finally_clause"}:
+                    child_conditions = conditions
+                elif c == body or c in guarded_children:
+                    child_conditions = next_conditions
+                else:
+                    child_conditions = conditions
+            visit(c, scope, prefix, child_conditions)
 
     visit(tree.root_node)
     errors = [

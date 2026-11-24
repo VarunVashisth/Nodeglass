@@ -104,6 +104,7 @@ def create_app(database_path: Path, token: str, origin="http://127.0.0.1:5173"):
                 raise HTTPException(409, "An analysis is already running")
             jobs[project_id] = {
                 "status": "running",
+                "scan_id": secrets.token_hex(12),
                 "discovered": 0,
                 "parsed": 0,
                 "skipped": 0,
@@ -177,7 +178,9 @@ def create_app(database_path: Path, token: str, origin="http://127.0.0.1:5173"):
             "column": e.column,
             "scope_id": e.scope_id,
             "resolution": e.resolution,
-            "metadata": e.details,
+            "metadata": {
+                k: v for k, v in e.details.items() if k not in {"flow", "flow_version"}
+            },
         }
 
     @app.get("/api/projects/{project_id}/symbols/{symbol_id}")
@@ -234,8 +237,10 @@ def create_app(database_path: Path, token: str, origin="http://127.0.0.1:5173"):
                 scope = related_by_id.get(item.scope_id)
                 while scope and scope.kind not in {"function", "method"}:
                     scope = related_by_id.get(scope.scope_id)
-                return describe(item) | {"caller_id": scope.id if scope else None,
-                                         "caller_name": scope.qualified_name if scope else "module"}
+                return describe(item) | {
+                    "caller_id": scope.id if scope else None,
+                    "caller_name": scope.qualified_name if scope else "module",
+                }
 
             return {
                 **describe(e),
@@ -270,6 +275,10 @@ def create_app(database_path: Path, token: str, origin="http://127.0.0.1:5173"):
         limit: int = Query(200, ge=1, le=500),
         file_id: str | None = None,
         edge_types: str | None = None,
+        include_data: bool = False,
+        include_calls: bool = False,
+        include_ownership: bool = True,
+        group_calls: bool = True,
     ):
         with sessions() as session:
             repository(session, project_id)
@@ -297,13 +306,34 @@ def create_app(database_path: Path, token: str, origin="http://127.0.0.1:5173"):
                 limit,
                 file_id,
                 set(edge_types.split(",")) if edge_types else None,
+                include_data,
+                include_calls,
+                include_ownership,
+                group_calls,
             )
 
     @app.get(
         "/api/projects/{project_id}/functions/{symbol_id}/flow", response_model=Graph
     )
-    def flow(project_id: str, symbol_id: str, limit: int = Query(200, ge=1, le=500)):
-        return graph(project_id, "flow", symbol_id, "downstream", 2, limit, None, None)
+    def flow(
+        project_id: str,
+        symbol_id: str,
+        limit: int = Query(200, ge=1, le=500),
+        include_data: bool = False,
+        include_calls: bool = False,
+    ):
+        return graph(
+            project_id,
+            "flow",
+            symbol_id,
+            "downstream",
+            2,
+            limit,
+            None,
+            None,
+            include_data,
+            include_calls,
+        )
 
     @app.get("/api/projects/{project_id}/execution", response_model=Graph)
     def execution(
@@ -313,6 +343,16 @@ def create_app(database_path: Path, token: str, origin="http://127.0.0.1:5173"):
         depth: int = Query(2, ge=0, le=10),
         limit: int = Query(200, ge=1, le=500),
     ):
-        return graph(project_id, "calls", start, direction, depth, limit, None, None)
+        return graph(
+            project_id,
+            "calls",
+            start,
+            direction,
+            depth,
+            limit,
+            None,
+            None,
+            include_ownership=False,
+        )
 
     return app

@@ -67,8 +67,13 @@ def test_acceptance_graph(engine):
     )
     login = next(e for e in es if e.kind == "function" and e.name == "login")
     flow = build_graph(fs, es, "flow", login.id)
-    assert {"CONTROL_FLOW", "RETURNS", "DATA_DEPENDS_ON"} <= {
-        e["type"] for e in flow["edges"]
+    assert {e["type"] for e in flow["edges"]} == {"CONTROL_FLOW"}
+    assert not any(n["type"] in {"parameter", "variable"} for n in flow["nodes"])
+    enriched = build_graph(
+        fs, es, "flow", login.id, include_data=True, include_calls=True
+    )
+    assert {"CONTROL_FLOW", "DATA_DEPENDS_ON", "CALLS"} <= {
+        e["type"] for e in enriched["edges"]
     }
     assert all(
         e["source"] in {n["id"] for n in flow["nodes"]}
@@ -251,6 +256,18 @@ def test_api_auth_scan_graph_and_validation(tmp_path):
                 break
             time.sleep(0.01)
         assert status["status"] == "complete", status
+        first_scan_id = status["scan_id"]
+        second = client.post(base + "/scan")
+        assert second.status_code == 202
+        second_id = second.json()["scan_id"]
+        assert second_id != first_scan_id
+        for _ in range(200):
+            status = client.get(base + "/status").json()
+            if status["status"] != "running":
+                break
+            time.sleep(0.01)
+        assert status["scan_id"] == second_id and status["status"] == "complete"
+        assert status["unchanged"] == 3
         assert len(client.get(base + "/files").json()) == 3
         graph = client.get(base + "/graph?view=calls").json()
         assert len(graph["edges"]) >= 4
@@ -264,6 +281,17 @@ def test_api_auth_scan_graph_and_validation(tmp_path):
             client.get(base + "/functions/" + symbols[0]["id"] + "/flow").status_code
             == 200
         )
+        flow_graph = client.get(
+            base + "/functions/" + symbols[0]["id"] + "/flow"
+        ).json()
+        assert {e["type"] for e in flow_graph["edges"]} == {"CONTROL_FLOW"}
+        overlays = client.get(
+            base
+            + "/functions/"
+            + symbols[0]["id"]
+            + "/flow?include_data=true&include_calls=true"
+        ).json()
+        assert {"DATA_DEPENDS_ON", "CALLS"} <= {e["type"] for e in overlays["edges"]}
         limited = client.get(base + "/graph?limit=1").json()
         assert limited["truncated"] is True
 
@@ -352,3 +380,30 @@ def test_duplicate_imports_named_expressions_and_no_execution(engine):
     focused = build_graph(fs, es, "dependency", main.id, limit=1)
     assert focused["nodes"][0]["id"] == main.id
     assert focused["truncated"] is True
+
+
+def test_unchanged_files_upgrade_persisted_flow_structure(engine):
+    _, es, _ = analyze(engine)
+    function = next(e for e in es if e.kind == "function" and e.name == "login")
+    original_id = function.id
+    function.details = {
+        k: v for k, v in function.details.items() if k not in {"flow", "flow_version"}
+    }
+    engine[0].commit()
+    _, updated, progress = analyze(engine)
+    assert progress["parsed"] == 1
+    assert progress["unchanged"] == 2
+    assert next(e for e in updated if e.id == original_id).details["flow_version"] == 2
+
+
+def test_module_only_file_analysis_upgrade(engine):
+    session, repo, root = engine
+    (root / "top.py").write_text("import time\nprint(time.time())\n")
+    _, es, _ = analyze(engine)
+    file = next(f for f in session.scalars(select(SourceFile)) if f.path == "top.py")
+    for e in es:
+        if e.file_id == file.id:
+            e.details = {k: v for k, v in e.details.items() if k != "analysis_version"}
+    session.commit()
+    _, _, progress = analyze(engine)
+    assert progress["parsed"] == 1 and progress["unchanged"] == 3

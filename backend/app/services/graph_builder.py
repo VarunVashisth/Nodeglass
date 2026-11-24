@@ -1,6 +1,8 @@
 from collections import deque
 
 from .extractor import stable
+from .call_graph import populate_calls
+from .flow_builder import build_flow
 
 
 def build_graph(
@@ -13,39 +15,46 @@ def build_graph(
     limit=200,
     file_id=None,
     edge_types=None,
+    include_data=False,
+    include_calls=False,
+    include_ownership=False,
+    group_calls=True,
 ):
     file_map = {f.id: f for f in files}
     by_id = {e.id: e for e in entities}
     nodes, edges = {}, []
 
-    def belongs(e, function_id):
-        scope = e.scope_id
-        while scope and scope != function_id:
-            parent = by_id.get(scope)
-            if not parent or parent.kind in {"function", "method", "class"}:
-                return False
-            scope = parent.scope_id
-        return scope == function_id
-
     def node(e):
         if e.id not in nodes:
             nodes[e.id] = {
                 "id": e.id,
-                "type": e.kind
-                if e.kind
-                in {"function", "class", "method", "parameter", "variable", "control"}
-                else "entry_point"
-                if e.kind == "hook"
-                else "unresolved",
+                "type": (
+                    e.kind
+                    if e.kind
+                    in {
+                        "function",
+                        "class",
+                        "method",
+                        "parameter",
+                        "variable",
+                        "control",
+                    }
+                    else "entry_point" if e.kind == "hook" else "unresolved"
+                ),
                 "label": e.name,
                 "file": file_map[e.file_id].path,
                 "metadata": {
+                    "entity_id": e.id,
                     "qualified_name": e.qualified_name,
                     "line": e.line,
                     "column": e.column,
                     "scope_id": e.scope_id,
                     "resolution": e.resolution,
-                    **e.details,
+                    **{
+                        k: v
+                        for k, v in e.details.items()
+                        if k not in {"flow", "flow_version", "analysis_version"}
+                    },
                 },
             }
         return e.id
@@ -61,7 +70,11 @@ def build_graph(
                 "metadata": {
                     "line": entity.line,
                     "file": file_map[entity.file_id].path,
-                    **entity.details,
+                    **{
+                        k: v
+                        for k, v in entity.details.items()
+                        if k not in {"flow", "flow_version", "analysis_version"}
+                    },
                     **(extra or {}),
                 },
             }
@@ -86,150 +99,25 @@ def build_graph(
         if file_id and not start:
             start = file_id
     elif view == "calls":
-        for e in entities:
-            if e.kind in {"function", "method", "class"}:
-                node(e)
-            if (
-                e.kind in {"function", "method"}
-                and e.scope_id in by_id
-                and by_id[e.scope_id].kind in {"function", "method", "class"}
-            ):
-                edge(node(by_id[e.scope_id]), node(e), "CONTAINS", e, "resolved")
-            if e.kind == "call":
-                caller = by_id.get(e.scope_id)
-                while caller and caller.kind not in {"function", "method"}:
-                    caller = by_id.get(caller.scope_id)
-                if caller:
-                    source = node(caller)
-                else:
-                    source = e.file_id
-                    nodes[source] = {
-                        "id": source,
-                        "type": "module",
-                        "label": file_map[source].path,
-                        "file": file_map[source].path,
-                        "metadata": {},
-                    }
-                target = by_id.get(e.target_id)
-                if target:
-                    target_id = node(target)
-                else:
-                    target_id = "unresolved:" + e.id
-                    nodes[target_id] = {
-                        "id": target_id,
-                        "type": "external"
-                        if e.resolution == "external"
-                        else "unresolved",
-                        "label": e.name,
-                        "file": file_map[e.file_id].path,
-                        "metadata": {"resolution": e.resolution, "line": e.line},
-                    }
-                edge(source, target_id, "CALLS", e)
-            elif e.kind == "hook" and e.details.get("verified"):
-                source = node(e)
-                if e.target_id in by_id:
-                    edge(source, node(by_id[e.target_id]), "TRIGGERS", e)
-                elif e.name == "SCRIPT":
-                    for call in entities:
-                        if (
-                            call.kind == "call"
-                            and e.details["control_id"]
-                            in call.details.get("controls", [])
-                            and call.target_id
-                        ):
-                            edge(
-                                source,
-                                node(by_id[call.target_id]),
-                                "TRIGGERS",
-                                call,
-                                "resolved",
-                            )
-            elif e.kind == "class":
-                for base in e.details.get("resolved_bases", []):
-                    if base["target_id"] in by_id:
-                        edge(
-                            node(e),
-                            node(by_id[base["target_id"]]),
-                            "INHERITS",
-                            e,
-                            "resolved",
-                        )
-    else:
-        function = by_id.get(start)
-        if not function or function.kind not in {"function", "method"}:
-            return {
-                "nodes": [],
-                "edges": [],
-                "truncated": False,
-                "warning": "Select a function to inspect its flow.",
-            }
-        node(function)
-        statements = sorted(
-            [
-                e
-                for e in entities
-                if belongs(e, start)
-                and e.kind in {"assignment", "return", "control", "call"}
-            ],
-            key=lambda e: (e.start_byte, -e.end_byte),
+        populate_calls(
+            files, entities, node, edge, nodes, include_ownership, group_calls
         )
-        for e in statements:
-            node(e)
-            nodes[e.id]["type"] = (
-                "control"
-                if e.kind == "control"
-                else "variable"
-                if e.kind == "assignment"
-                else "unresolved"
-                if e.kind == "call" and not e.target_id
-                else "control"
-            )
-            nodes[e.id]["metadata"]["statement_kind"] = e.kind
-            # Containment is explicit; no fabricated sequential order between branches.
-            controls = e.details.get("controls", [])
-            parent = controls[-1] if controls else e.details.get("parent_control")
-            edge(parent if parent in nodes else start, e.id, "CONTAINS", e, "resolved")
-            if e.kind == "control":
-                edge(
-                    parent if parent in nodes else start,
-                    e.id,
-                    "CONTROL_FLOW",
-                    e,
-                    "inferred",
-                    {"meaning": "possible entry into construct"},
-                )
-            if e.kind == "return":
-                edge(e.id, start, "RETURNS", e, "resolved")
-            if e.kind == "assignment":
-                for binding in entities:
-                    if (
-                        binding.kind == "variable"
-                        and belongs(binding, start)
-                        and e.start_byte <= binding.start_byte < e.end_byte
-                    ):
-                        edge(e.id, node(binding), "ASSIGNS", e, "resolved")
-                for ref in entities:
-                    if (
-                        ref.kind == "reference"
-                        and belongs(ref, start)
-                        and e.start_byte <= ref.start_byte < e.end_byte
-                        and ref.target_id
-                    ):
-                        target = by_id[ref.target_id]
-                        if (
-                            target.start_byte < e.start_byte
-                            or target.kind == "parameter"
-                        ):
-                            edge(e.id, node(target), "DATA_DEPENDS_ON", ref, "inferred")
-        for e in entities:
-            if e.scope_id == start and e.kind == "parameter":
-                node(e)
-                edge(start, e.id, "DEFINES", e, "resolved")
+        # Module ownership is emitted once even if several top-level calls occur.
+        edges = list({e["id"]: e for e in edges}.values())
+    else:
+        result = build_flow(
+            by_id.get(start), files, entities, limit, include_data, include_calls
+        )
+        if edge_types:
+            result["edges"] = [e for e in result["edges"] if e["type"] in edge_types]
+        return result
     if edge_types:
         edges = [e for e in edges if e["type"] in edge_types]
     if view != "flow" and start:
         adjacency = {}
         for e in edges:
+            if view == "calls" and e["type"] not in {"CALLS", "TRIGGERS"}:
+                continue
             source, target = (
                 (e["source"], e["target"])
                 if direction == "downstream"
@@ -248,10 +136,27 @@ def build_graph(
                     reached.add(target)
                     traversal_order.append(target)
                     queue.append((target, distance + 1))
+        if view == "calls" and include_ownership:
+            # Add only ancestor context, never traverse definitions as if they were calls.
+            pending = list(traversal_order)
+            while pending:
+                child = pending.pop()
+                for e in edges:
+                    if (
+                        e["type"] in {"DEFINES", "CONTAINS"}
+                        and e["target"] == child
+                        and e["source"] not in reached
+                    ):
+                        reached.add(e["source"])
+                        traversal_order.append(e["source"])
+                        pending.append(e["source"])
         nodes = {key: nodes[key] for key in traversal_order if key in nodes}
-    elif file_id and view == "calls":
+    elif file_id and view == "calls" and file_id in file_map:
         matching = {e.id for e in entities if e.file_id == file_id}
         matching.add(file_id)
+        matching.update(
+            n["id"] for n in nodes.values() if n["file"] == file_map[file_id].path
+        )
         matching.update(e["target"] for e in edges if e["source"] in matching)
         nodes = {k: v for k, v in nodes.items() if k in matching}
     truncated = len(nodes) > limit
@@ -261,7 +166,9 @@ def build_graph(
         "nodes": list(nodes.values()),
         "edges": edges,
         "truncated": truncated,
-        "warning": f"Graph limited to {limit} nodes. Focus a symbol or file."
-        if truncated
-        else None,
+        "warning": (
+            f"Graph limited to {limit} nodes. Focus a symbol or file."
+            if truncated
+            else None
+        ),
     }
