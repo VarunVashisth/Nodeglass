@@ -1,8 +1,8 @@
 import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { request, isMissingEntity, retryDetail } from "./api";
-import type { GraphNode, SymbolDetail } from "./types";
-import SourceLine from "./SourceLine";
+import { request, isMissingEntity, retryDetail } from "../../lib/api/client";
+import type { GraphNode, SymbolDetail } from "../../types";
+import SourceLine from "../../components/source/SourceLine";
 interface Site {
   id: string;
   name: string;

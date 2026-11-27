@@ -1,3 +1,5 @@
+"""Legacy parser experiment retained for historical comparison; not used by Nodeglass."""
+
 import tree_sitter_python as ts_py
 import tree_sitter_javascript as ts_js
 from tree_sitter import Language , Parser

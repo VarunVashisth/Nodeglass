@@ -1,16 +1,6 @@
 from typing import Any
 
-from pydantic import BaseModel, Field
-
-
-class OpenProject(BaseModel):
-    path: str = Field(min_length=1, max_length=4096)
-
-
-class Project(BaseModel):
-    id: str
-    name: str
-    path: str
+from pydantic import BaseModel
 
 
 class GraphNode(BaseModel):
@@ -35,3 +25,4 @@ class Graph(BaseModel):
     edges: list[GraphEdge]
     truncated: bool = False
     warning: str | None = None
+

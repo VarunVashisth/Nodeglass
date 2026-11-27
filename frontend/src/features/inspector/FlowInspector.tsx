@@ -1,5 +1,5 @@
-import type { GraphNode } from "./types";
-import SourceLine from "./SourceLine";
+import type { GraphNode } from "../../types";
+import SourceLine from "../../components/source/SourceLine";
 interface Call {
   id: string;
   name: string;

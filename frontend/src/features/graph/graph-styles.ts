@@ -1,4 +1,4 @@
-import type { GraphEdge } from "./types";
+import type { GraphEdge } from "../../types";
 export function edgeAppearance(edge: GraphEdge, flow: boolean) {
   const structural = !!edge.metadata.structural;
   const unresolved = ["unresolved", "ambiguous"].includes(edge.resolution);

@@ -15,10 +15,10 @@ import {
   type Edge,
 } from "@xyflow/react";
 import SummaryEdge from "./SummaryEdge";
-import { layoutGraph } from "./graphLayout";
-import { edgeAppearance, edgeDescription } from "./graphStyles";
+import { layoutGraph } from "./graph-layout";
+import { edgeAppearance, edgeDescription } from "./graph-styles";
 import { FileCode2, Braces, Box, Zap, CircleHelp } from "lucide-react";
-import type { Graph, GraphEdge, GraphNode } from "./types";
+import type { Graph, GraphEdge, GraphNode } from "../../types";
 import "@xyflow/react/dist/style.css";
 
 type Data = { entity: GraphNode; vertical: boolean };

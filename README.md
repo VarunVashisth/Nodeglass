@@ -119,4 +119,4 @@ This is static analysis, not a compiler, debugger, runtime tracer, or proof of r
 - Symbol search returns at most 500 items by default (API limit 2,000). Graph rendering is bounded, but backend graph construction and repository-wide resolution still read the repository's extracted entities into memory. Target small/medium repositories.
 - There is no migration system yet. Future schema changes require a migration or recreation of the local analysis database. There is no scan cancellation, file watcher, analysis history, or multi-user service.
 
-The original experiments in `backend/parsers` are preserved and are not used by the application or collected as tests.
+The explicitly named legacy experiments in `backend/parsers` are preserved for historical comparison; they are not imported by the application or collected as tests.

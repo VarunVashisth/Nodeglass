@@ -1,7 +1,7 @@
 // Presentation-only token coloring; all analysis uses the backend syntax trees.
 const tokens =
   /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\/.*|#.*|\b(?:def|class|return|if|else|elif|for|while|try|except|finally|async|await|yield|import|from|as|in|is|not|and|or|True|False|None|function|const|let|var|new|export|default|extends|throw|catch|true|false|null|undefined)\b|\b\d+(?:\.\d+)?\b)/g;
-export default function SourceLine({ line }: { line: string }) {
+export default function SourceLine({ line }: Readonly<{ line: string }>) {
   return (
     <>
       {line.split(tokens).map((token, index) => {

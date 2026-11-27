@@ -1,6 +1,6 @@
 import { BaseEdge, type EdgeProps } from "@xyflow/react";
 
-// A vertical bus stays in the gap between a caller's two leaf columns. Branches
+// The vertical bus stays in the gap between a caller's two leaf columns. Branches
 // turn in the row gutters instead of cutting through intervening summary nodes.
 export default function SummaryEdge({
   id,

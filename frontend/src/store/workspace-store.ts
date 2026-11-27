@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { Project } from "./types";
+import type { Project } from "../types";
 type View = "dependency" | "calls" | "flow";
 interface State {
   project: Project | null;

@@ -1,5 +1,5 @@
 import dagre from "@dagrejs/dagre";
-import type { Graph } from "./types";
+import type { Graph } from "../../types";
 
 // Each caller owns a small leaf grid. Dagre places non-overlapping neighborhood
 // footprints, so external calls don't turn into one repository-wide vertical rank.

@@ -1,9 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, protocol, net } from "electron";
-import { spawn, ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
 import { join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-import { createInterface } from "node:readline";
+import { BackendProcess, type BackendConnection } from "./backend-process";
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -16,10 +14,9 @@ protocol.registerSchemesAsPrivileged([
     },
   },
 ]);
-let child: ChildProcess | undefined;
 let window: BrowserWindow | undefined;
-let closing = false;
-let connection: { url: string; token: string };
+let connection: BackendConnection;
+const backendProcess = new BackendProcess();
 const devOrigin = "http://127.0.0.1:5173";
 const origin = app.isPackaged ? "nodeglass://app" : devOrigin;
 
@@ -34,95 +31,6 @@ function trusted(event: Electron.IpcMainInvokeEvent) {
   ) {
     throw new Error("Untrusted IPC sender");
   }
-}
-
-async function backend() {
-  if (!app.isPackaged && process.env.NODEGLASS_BACKEND_URL) {
-    const url = new URL(process.env.NODEGLASS_BACKEND_URL);
-    if (
-      url.hostname !== "127.0.0.1" ||
-      url.protocol !== "http:" ||
-      !process.env.NODEGLASS_TOKEN
-    )
-      throw new Error("Invalid development backend configuration");
-    return { url: url.origin, token: process.env.NODEGLASS_TOKEN };
-  }
-  const token = randomBytes(32).toString("hex");
-  const root = resolve(__dirname, "../..");
-  const executable = app.isPackaged
-    ? join(
-        process.resourcesPath,
-        "backend",
-        process.platform === "win32"
-          ? "nodeglass-backend.exe"
-          : "nodeglass-backend",
-      )
-    : process.env.NODEGLASS_PYTHON ||
-      join(
-        root,
-        ".venv",
-        process.platform === "win32" ? "Scripts/python.exe" : "bin/python",
-      );
-  let diagnostics = "";
-  child = spawn(executable, app.isPackaged ? [] : ["-m", "backend.entry"], {
-    cwd: app.isPackaged ? app.getPath("userData") : root,
-    env: {
-      ...process.env,
-      NODEGLASS_TOKEN: token,
-      PYTHONFAULTHANDLER: "1",
-      NODEGLASS_DATA_DIR: app.getPath("userData"),
-      NODEGLASS_ORIGIN: origin,
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-    windowsHide: true,
-  });
-  // Backend diagnostics never include the launch token.
-  child.stderr?.on("data", (data) => {
-    const message = String(data).replaceAll(token, "[redacted]");
-    diagnostics = (diagnostics + message).slice(-8000);
-    console.error(message);
-  });
-  const port = await new Promise<number>((accept, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error("Backend startup timed out")),
-      20000,
-    );
-    const lines = createInterface({ input: child!.stdout! });
-    lines.once("line", (line) => {
-      clearTimeout(timer);
-      try {
-        const data = JSON.parse(line);
-        if (
-          data.protocol !== 1 ||
-          !Number.isInteger(data.port) ||
-          data.port < 1 ||
-          data.port > 65535
-        )
-          throw new Error("Invalid backend handshake");
-        accept(data.port);
-      } catch (error) {
-        reject(error);
-      }
-    });
-    child!.once("error", (error) => {
-      clearTimeout(timer);
-      reject(error);
-    });
-    child!.once("exit", () => {
-      clearTimeout(timer);
-      reject(new Error("Backend exited during startup"));
-    });
-  });
-  child.once("exit", (code, signal) => {
-    if (!closing)
-      dialog.showErrorBox(
-        "Backend stopped",
-        "The local analysis server stopped. Restart Nodeglass to reconnect.\n\n" +
-          (signal ? `Signal: ${signal}` : `Exit code: ${code}`) +
-          (diagnostics ? `\n\n${diagnostics.slice(-2000)}` : ""),
-      );
-  });
-  return { url: `http://127.0.0.1:${port}`, token };
 }
 
 app.whenReady().then(async () => {
@@ -143,7 +51,7 @@ app.whenReady().then(async () => {
         return net.fetch(pathToFileURL(path).toString());
       });
     }
-    connection = await backend();
+    connection = await backendProcess.start(origin);
     let ready = false;
     for (let i = 0; i < 100; i++) {
       try {
@@ -211,16 +119,7 @@ app.whenReady().then(async () => {
 });
 app.on("window-all-closed", () => app.quit());
 app.on("before-quit", (event) => {
-  if (closing) return;
-  closing = true;
-  if (child && child.exitCode === null && child.signalCode === null) {
+  if (backendProcess.stop(() => app.quit())) {
     event.preventDefault();
-    const processToStop = child;
-    const timer = setTimeout(() => processToStop.kill("SIGKILL"), 3000);
-    processToStop.once("exit", () => {
-      clearTimeout(timer);
-      app.quit();
-    });
-    processToStop.kill("SIGTERM");
   }
 });

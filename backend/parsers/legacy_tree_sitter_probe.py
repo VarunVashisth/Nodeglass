@@ -1,3 +1,5 @@
+"""Manual legacy Tree-sitter probe; not collected as an automated test."""
+
 import tree_sitter_python as ts_py
 import tree_sitter_javascript as ts_js
 from tree_sitter import Language , Parser
